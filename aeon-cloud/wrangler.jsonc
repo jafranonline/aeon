@@ -1,0 +1,37 @@
+{
+  // Cloudflare Workers config — https://developers.cloudflare.com/workers/wrangler/configuration/
+  "name": "aeon-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aeon-cloud",
+      // After `wrangler d1 create aeon-cloud`, paste the returned ID here:
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Reminder sweep — every 5 minutes
+  "triggers": { "crons": ["*/5 * * * *"] },
+
+  "vars": {
+    // Model for the agent loop. Override per environment if needed.
+    "ANTHROPIC_MODEL": "claude-opus-4-8",
+    // Comma-separated Telegram user IDs allowed to talk to the assistant.
+    "TELEGRAM_ALLOWED_IDS": "",
+    // Chat ID that receives reminder pushes (defaults to first allowed ID if empty).
+    "TELEGRAM_CHAT_ID": ""
+  },
+
+  // Secrets (set with `wrangler secret put <NAME>`):
+  //   ANTHROPIC_API_KEY        — Anthropic API key
+  //   API_TOKEN                — bearer token for /chat and /admin endpoints
+  //   TELEGRAM_BOT_TOKEN       — Telegram bot token from @BotFather
+  //   TELEGRAM_WEBHOOK_SECRET  — secret_token used when registering the Telegram webhook
+
+  "observability": { "enabled": true }
+}
