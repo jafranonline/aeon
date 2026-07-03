@@ -12,6 +12,7 @@ type CostTracker struct {
 	mu           sync.Mutex
 	inputTokens  int
 	outputTokens int
+	costUSD      float64
 	requests     int
 	perProvider  map[string]*providerUsage
 }
@@ -19,6 +20,7 @@ type CostTracker struct {
 type providerUsage struct {
 	inputTokens  int
 	outputTokens int
+	costUSD      float64
 	requests     int
 }
 
@@ -35,6 +37,7 @@ func (ct *CostTracker) Record(usage providers.TokenUsage, providerName string) {
 
 	ct.inputTokens += usage.InputTokens
 	ct.outputTokens += usage.OutputTokens
+	ct.costUSD += usage.CostUSD
 	ct.requests++
 
 	pu, ok := ct.perProvider[providerName]
@@ -44,6 +47,7 @@ func (ct *CostTracker) Record(usage providers.TokenUsage, providerName string) {
 	}
 	pu.inputTokens += usage.InputTokens
 	pu.outputTokens += usage.OutputTokens
+	pu.costUSD += usage.CostUSD
 	pu.requests++
 }
 
@@ -53,14 +57,14 @@ func (ct *CostTracker) Summary() string {
 	defer ct.mu.Unlock()
 
 	total := ct.inputTokens + ct.outputTokens
-	s := fmt.Sprintf("Session Token Usage:\n  Total: %d tokens (%d in / %d out)\n  Requests: %d",
-		total, ct.inputTokens, ct.outputTokens, ct.requests)
+	s := fmt.Sprintf("Session Usage:\n  Cost: $%.4f\n  Total: %d tokens (%d in / %d out)\n  Requests: %d",
+		ct.costUSD, total, ct.inputTokens, ct.outputTokens, ct.requests)
 
 	if len(ct.perProvider) > 1 {
 		s += "\n  Per provider:"
 		for name, pu := range ct.perProvider {
-			s += fmt.Sprintf("\n    %s: %d tokens (%d in / %d out), %d requests",
-				name, pu.inputTokens+pu.outputTokens, pu.inputTokens, pu.outputTokens, pu.requests)
+			s += fmt.Sprintf("\n    %s: $%.4f, %d tokens (%d in / %d out), %d requests",
+				name, pu.costUSD, pu.inputTokens+pu.outputTokens, pu.inputTokens, pu.outputTokens, pu.requests)
 		}
 	}
 
@@ -73,6 +77,7 @@ func (ct *CostTracker) Reset() {
 	defer ct.mu.Unlock()
 	ct.inputTokens = 0
 	ct.outputTokens = 0
+	ct.costUSD = 0
 	ct.requests = 0
 	ct.perProvider = make(map[string]*providerUsage)
 }

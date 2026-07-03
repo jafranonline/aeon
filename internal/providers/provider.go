@@ -38,6 +38,7 @@ type CompletionResponse struct {
 type TokenUsage struct {
 	InputTokens  int
 	OutputTokens int
+	CostUSD      float64 // reported by the provider when available (e.g. claude CLI)
 }
 
 type Provider interface {
