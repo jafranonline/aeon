@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -217,7 +219,7 @@ func (s *SlackChannel) handleMentionEvent(ev *slackevents.AppMentionEvent) {
 }
 
 func (s *SlackChannel) sendResponse(ctx context.Context, msg bus.OutboundMessage) {
-	if msg.ChatID == "" || msg.Content == "" {
+	if msg.ChatID == "" || (msg.Content == "" && len(msg.Attachments) == 0) {
 		return
 	}
 
@@ -227,6 +229,38 @@ func (s *SlackChannel) sendResponse(ctx context.Context, msg bus.OutboundMessage
 	if idx := strings.Index(msg.ChatID, "/"); idx > 0 {
 		channel = msg.ChatID[:idx]
 		threadTS = msg.ChatID[idx+1:]
+	}
+
+	// Upload attachments
+	for _, att := range msg.Attachments {
+		f, err := os.Open(att.FilePath)
+		if err != nil {
+			s.logger.Error("slack file open failed", "error", err, "file", att.FilePath)
+			continue
+		}
+		title := att.Caption
+		if title == "" {
+			title = filepath.Base(att.FilePath)
+		}
+		params := slack.UploadFileParameters{
+			Channel:        channel,
+			File:           att.FilePath,
+			Filename:       filepath.Base(att.FilePath),
+			Title:          title,
+			Reader:         f,
+		}
+		if threadTS != "" {
+			params.ThreadTimestamp = threadTS
+		}
+		if _, err := s.client.UploadFileContext(ctx, params); err != nil {
+			s.logger.Error("slack file upload failed", "error", err, "channel", channel)
+		}
+		f.Close()
+	}
+
+	// Send text content
+	if msg.Content == "" {
+		return
 	}
 
 	chunks := chunkMessage(msg.Content, slackMaxLen)

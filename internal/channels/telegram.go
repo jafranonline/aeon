@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -279,7 +282,7 @@ func (t *TelegramChannel) handleCallback(cb *tgCallbackQuery) {
 
 // sendResponse sends an outbound message to Telegram.
 func (t *TelegramChannel) sendResponse(msg bus.OutboundMessage) {
-	if msg.ChatID == "" || msg.Content == "" {
+	if msg.ChatID == "" || (msg.Content == "" && len(msg.Attachments) == 0) {
 		return
 	}
 
@@ -304,12 +307,75 @@ func (t *TelegramChannel) sendResponse(msg bus.OutboundMessage) {
 		return
 	}
 
-	// Chunk messages that exceed Telegram's limit
-	chunks := chunkMessage(msg.Content, maxMessageLen)
-	for _, chunk := range chunks {
-		if err := t.sendMessage(msg.ChatID, chunk); err != nil {
-			t.logger.Error("failed to send telegram message", "error", err, "chat_id", msg.ChatID)
+	// Send attachments first
+	for _, att := range msg.Attachments {
+		if err := t.sendFile(msg.ChatID, att); err != nil {
+			t.logger.Error("failed to send telegram file", "error", err, "chat_id", msg.ChatID, "file", att.FilePath)
 		}
+	}
+
+	// Send text content
+	if msg.Content != "" {
+		chunks := chunkMessage(msg.Content, maxMessageLen)
+		for _, chunk := range chunks {
+			if err := t.sendMessage(msg.ChatID, chunk); err != nil {
+				t.logger.Error("failed to send telegram message", "error", err, "chat_id", msg.ChatID)
+			}
+		}
+	}
+}
+
+// sendFile uploads a file to a Telegram chat using multipart form data.
+func (t *TelegramChannel) sendFile(chatID string, att bus.Attachment) error {
+	f, err := os.Open(att.FilePath)
+	if err != nil {
+		return fmt.Errorf("opening file: %w", err)
+	}
+	defer f.Close()
+
+	method, fieldName := resolveMediaMethod(att.MIMEType)
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+
+	w.WriteField("chat_id", chatID)
+	if att.Caption != "" {
+		w.WriteField("caption", att.Caption)
+	}
+
+	part, err := w.CreateFormFile(fieldName, filepath.Base(att.FilePath))
+	if err != nil {
+		return fmt.Errorf("creating form file: %w", err)
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return fmt.Errorf("copying file data: %w", err)
+	}
+	w.Close()
+
+	resp, err := t.client.Post(t.apiURL(method), w.FormDataContentType(), &buf)
+	if err != nil {
+		return fmt.Errorf("uploading file: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("%s failed: %s", method, string(data))
+	}
+	return nil
+}
+
+// resolveMediaMethod maps a MIME type to the Telegram API method and field name.
+func resolveMediaMethod(mimeType string) (method, fieldName string) {
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		return "sendPhoto", "photo"
+	case strings.HasPrefix(mimeType, "video/"):
+		return "sendVideo", "video"
+	case strings.HasPrefix(mimeType, "audio/"):
+		return "sendAudio", "audio"
+	default:
+		return "sendDocument", "document"
 	}
 }
 
@@ -350,26 +416,13 @@ func (t *TelegramChannel) startTyping(chatID string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	state := &chatState{
 		cancel: cancel,
-		phase:  0,
+		phase:  1, // show the typing bubble immediately for instant feedback
 	}
 	t.chatStates[chatID] = state
-
-	// Start grace period timer — after 2s, escalate to typing bubble
-	state.delayTimer = time.AfterFunc(statusGracePeriod, func() {
-		t.stateMu.Lock()
-		s := t.chatStates[chatID]
-		if s != state {
-			// State was replaced (new message came in), don't escalate
-			t.stateMu.Unlock()
-			return
-		}
-		s.phase = 1
-		t.stateMu.Unlock()
-
-		// Start pulsing typing action
-		t.sendChatAction(chatID, "typing")
-	})
 	t.stateMu.Unlock()
+
+	// Fire the typing bubble right away, then keep it alive below.
+	t.sendChatAction(chatID, "typing")
 
 	// Background goroutine to keep typing indicator alive
 	go func() {

@@ -2,6 +2,8 @@ package bus
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,6 +18,13 @@ const (
 	MetaStatus = "status" // metadata key for status update messages
 )
 
+// Attachment represents a file to be sent with an outbound message.
+type Attachment struct {
+	FilePath string
+	MIMEType string
+	Caption  string
+}
+
 type InboundMessage struct {
 	Channel   string
 	ChatID    string
@@ -27,11 +36,12 @@ type InboundMessage struct {
 }
 
 type OutboundMessage struct {
-	Channel  string
-	ChatID   string
-	Content  string
-	Silent   bool
-	Metadata map[string]string
+	Channel     string
+	ChatID      string
+	Content     string
+	Silent      bool
+	Metadata    map[string]string
+	Attachments []Attachment
 }
 
 type MessageBus struct {
@@ -96,5 +106,46 @@ func (b *MessageBus) Drain(ctx context.Context) {
 				return
 			}
 		}
+	}
+}
+
+// DetectMIMEType returns a MIME type based on the file extension.
+func DetectMIMEType(filePath string) string {
+	ext := strings.ToLower(filepath.Ext(filePath))
+	switch ext {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".ogg", ".oga":
+		return "audio/ogg"
+	case ".wav":
+		return "audio/wav"
+	case ".pdf":
+		return "application/pdf"
+	case ".txt":
+		return "text/plain"
+	case ".json":
+		return "application/json"
+	case ".csv":
+		return "text/csv"
+	case ".zip":
+		return "application/zip"
+	case ".tar":
+		return "application/x-tar"
+	case ".gz":
+		return "application/gzip"
+	default:
+		return "application/octet-stream"
 	}
 }

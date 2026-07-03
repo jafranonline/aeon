@@ -3,6 +3,8 @@ package channels
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -154,7 +156,36 @@ func (d *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 }
 
 func (d *DiscordChannel) sendResponse(msg bus.OutboundMessage) {
-	if msg.ChatID == "" || msg.Content == "" {
+	if msg.ChatID == "" || (msg.Content == "" && len(msg.Attachments) == 0) {
+		return
+	}
+
+	// Send attachments
+	for _, att := range msg.Attachments {
+		f, err := os.Open(att.FilePath)
+		if err != nil {
+			d.logger.Error("discord file open failed", "error", err, "file", att.FilePath)
+			continue
+		}
+		caption := att.Caption
+		if caption == "" {
+			caption = msg.Content
+		}
+		ms := &discordgo.MessageSend{
+			Content: caption,
+			Files: []*discordgo.File{{
+				Name:   filepath.Base(att.FilePath),
+				Reader: f,
+			}},
+		}
+		if _, err := d.session.ChannelMessageSendComplex(msg.ChatID, ms); err != nil {
+			d.logger.Error("discord file send failed", "error", err, "chat_id", msg.ChatID)
+		}
+		f.Close()
+	}
+
+	// If we sent attachments with the text as caption, skip separate text send
+	if len(msg.Attachments) > 0 || msg.Content == "" {
 		return
 	}
 

@@ -257,15 +257,28 @@ func (e *EmailChannel) processMessage(msg *imap.Message, section *imap.BodySecti
 }
 
 func (e *EmailChannel) sendReply(msg bus.OutboundMessage) {
-	if msg.ChatID == "" || msg.Content == "" {
+	if msg.ChatID == "" || (msg.Content == "" && len(msg.Attachments) == 0) {
 		return
 	}
 
 	to := msg.ChatID // chatID is the sender's email address
 	subject := "Re: Aeon"
 
+	content := msg.Content
+	if len(msg.Attachments) > 0 {
+		var attLines []string
+		for _, att := range msg.Attachments {
+			line := fmt.Sprintf("- %s (%s)", att.FilePath, att.MIMEType)
+			if att.Caption != "" {
+				line += " — " + att.Caption
+			}
+			attLines = append(attLines, line)
+		}
+		content += "\n\nAttachments:\n" + strings.Join(attLines, "\n")
+	}
+
 	body := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
-		e.username, to, subject, msg.Content)
+		e.username, to, subject, content)
 
 	// Parse SMTP server host for auth
 	host := e.smtpServer

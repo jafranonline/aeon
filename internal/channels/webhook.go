@@ -28,7 +28,7 @@ type WebhookChannel struct {
 	wg         sync.WaitGroup
 
 	// pending tracks in-flight requests waiting for agent responses.
-	pending   sync.Map // chatID → chan string
+	pending   sync.Map // chatID → chan bus.OutboundMessage
 }
 
 type webhookRequest struct {
@@ -37,9 +37,16 @@ type webhookRequest struct {
 	Content string `json:"content"`
 }
 
+type webhookAttachment struct {
+	FilePath string `json:"file_path"`
+	MIMEType string `json:"mime_type"`
+	Caption  string `json:"caption,omitempty"`
+}
+
 type webhookResponse struct {
-	ChatID  string `json:"chat_id"`
-	Content string `json:"content"`
+	ChatID      string              `json:"chat_id"`
+	Content     string              `json:"content"`
+	Attachments []webhookAttachment `json:"attachments,omitempty"`
 }
 
 func NewWebhook(listenAddr, authToken string, logger *slog.Logger) *WebhookChannel {
@@ -93,7 +100,7 @@ func (w *WebhookChannel) Start(ctx context.Context, msgBus *bus.MessageBus) erro
 				}
 				if ch, ok := w.pending.Load(msg.ChatID); ok {
 					select {
-					case ch.(chan string) <- msg.Content:
+					case ch.(chan bus.OutboundMessage) <- msg:
 					default:
 					}
 				}
@@ -171,7 +178,7 @@ func (w *WebhookChannel) handleMessage(rw http.ResponseWriter, r *http.Request) 
 	}
 
 	// Create response channel and register it
-	respCh := make(chan string, 1)
+	respCh := make(chan bus.OutboundMessage, 1)
 	w.pending.Store(req.ChatID, respCh)
 	defer w.pending.Delete(req.ChatID)
 
@@ -187,12 +194,20 @@ func (w *WebhookChannel) handleMessage(rw http.ResponseWriter, r *http.Request) 
 
 	// Wait for response with timeout
 	select {
-	case content := <-respCh:
-		rw.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(rw).Encode(webhookResponse{
+	case outMsg := <-respCh:
+		resp := webhookResponse{
 			ChatID:  req.ChatID,
-			Content: content,
-		})
+			Content: outMsg.Content,
+		}
+		for _, att := range outMsg.Attachments {
+			resp.Attachments = append(resp.Attachments, webhookAttachment{
+				FilePath: att.FilePath,
+				MIMEType: att.MIMEType,
+				Caption:  att.Caption,
+			})
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(rw).Encode(resp)
 	case <-time.After(120 * time.Second):
 		http.Error(rw, `{"error":"timeout"}`, http.StatusGatewayTimeout)
 	case <-r.Context().Done():

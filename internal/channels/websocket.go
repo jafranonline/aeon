@@ -40,8 +40,15 @@ type wsInbound struct {
 	Content string `json:"content"`
 }
 
+type wsAttachment struct {
+	FilePath string `json:"file_path"`
+	MIMEType string `json:"mime_type"`
+	Caption  string `json:"caption,omitempty"`
+}
+
 type wsOutbound struct {
-	Content string `json:"content"`
+	Content     string         `json:"content"`
+	Attachments []wsAttachment `json:"attachments,omitempty"`
 }
 
 func NewWebSocket(listenAddr, authToken string, logger *slog.Logger) *WebSocketChannel {
@@ -93,7 +100,7 @@ func (ws *WebSocketChannel) Start(ctx context.Context, msgBus *bus.MessageBus) e
 				if msg.Metadata != nil && msg.Metadata[bus.MetaStatus] == "true" {
 					continue
 				}
-				ws.sendToClient(msg.ChatID, msg.Content)
+				ws.sendToClient(msg)
 			}
 		}
 	}()
@@ -214,19 +221,28 @@ func (ws *WebSocketChannel) handleUpgrade(rw http.ResponseWriter, r *http.Reques
 	}()
 }
 
-func (ws *WebSocketChannel) sendToClient(chatID, content string) {
+func (ws *WebSocketChannel) sendToClient(msg bus.OutboundMessage) {
 	ws.connsMu.RLock()
-	wc, ok := ws.conns[chatID]
+	wc, ok := ws.conns[msg.ChatID]
 	ws.connsMu.RUnlock()
 	if !ok {
 		return
 	}
 
-	data, _ := json.Marshal(wsOutbound{Content: content})
+	out := wsOutbound{Content: msg.Content}
+	for _, att := range msg.Attachments {
+		out.Attachments = append(out.Attachments, wsAttachment{
+			FilePath: att.FilePath,
+			MIMEType: att.MIMEType,
+			Caption:  att.Caption,
+		})
+	}
+
+	data, _ := json.Marshal(out)
 	wc.mu.Lock()
 	err := wc.conn.WriteMessage(websocket.TextMessage, data)
 	wc.mu.Unlock()
 	if err != nil {
-		ws.logger.Error("websocket write error", "error", err, "chat_id", chatID)
+		ws.logger.Error("websocket write error", "error", err, "chat_id", msg.ChatID)
 	}
 }

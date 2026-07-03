@@ -129,6 +129,7 @@ type WhatsAppConfig struct {
 	PhoneNumberID string `json:"phone_number_id"`
 	AccessToken   string `json:"access_token"`
 	VerifyToken   string `json:"verify_token"`
+	AppSecret     string `json:"app_secret,omitempty"` // Meta app secret for X-Hub-Signature-256 verification
 	ListenAddr    string `json:"listen_addr,omitempty"`
 }
 
@@ -136,6 +137,8 @@ type SecurityConfig struct {
 	ApprovalTimeout string   `json:"approval_timeout,omitempty"`
 	DenyPatterns    []string `json:"deny_patterns,omitempty"`
 	AllowedPaths    []string `json:"allowed_paths,omitempty"`
+	Sandbox         bool     `json:"sandbox,omitempty"`         // macOS: run shell_exec under sandbox-exec (kernel confinement)
+	SandboxProfile  string   `json:"sandbox_profile,omitempty"` // path to a .sb profile (default: <AeonHome>/sandbox.sb, auto-generated)
 }
 
 type SkillsConfig struct {

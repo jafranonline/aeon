@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Aeon launchd agent for macOS (long-lived personal deployment).
+
+  Runs `aeon serve` wrapped in `caffeinate -s` so the Mac will not sleep the
+  process while it's active, and KeepAlive restarts it on crash or logout.
+
+  Install:
+    cp deploy/com.aeon.agent.plist ~/Library/LaunchAgents/
+    launchctl load  -w ~/Library/LaunchAgents/com.aeon.agent.plist   # start + enable at login
+  Manage:
+    launchctl unload -w ~/Library/LaunchAgents/com.aeon.agent.plist  # stop + disable
+    launchctl kickstart -k gui/$(id -u)/com.aeon.agent               # restart
+  Logs:
+    ~/.aeon/logs/launchd.out.log  /  ~/.aeon/logs/launchd.err.log
+
+  Paths below are set for user "jafran"; change /Users/jafran if you install
+  as a different user, and confirm the aeon binary path (make install puts it
+  in ~/.local/bin/aeon).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.aeon.agent</string>
+
+    <!-- caffeinate -s keeps the system awake for the lifetime of aeon serve -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/caffeinate</string>
+        <string>-s</string>
+        <string>/Users/jafran/.local/bin/aeon</string>
+        <string>serve</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>AEON_HOME</key>
+        <string>/Users/jafran/.aeon</string>
+        <!-- No API key needed when using the local Claude CLI provider.
+             If you use an API provider instead, add its key here, e.g.:
+        <key>ANTHROPIC_API_KEY</key>
+        <string>sk-ant-...</string> -->
+    </dict>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/jafran</string>
+
+    <!-- Start at login and keep alive across crashes -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- Throttle restart loops (minimum seconds between respawns) -->
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/jafran/.aeon/logs/launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/jafran/.aeon/logs/launchd.err.log</string>
+</dict>
+</plist>

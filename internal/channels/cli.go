@@ -99,7 +99,13 @@ func (c *CLIChannel) writeOutput(ctx context.Context) {
 			if msg.Metadata != nil && msg.Metadata[bus.MetaStatus] == "true" {
 				continue
 			}
-			fmt.Printf("\n%s\n\n> ", msg.Content)
+			for _, att := range msg.Attachments {
+				fmt.Printf("\n[File: %s (%s)]", att.FilePath, att.MIMEType)
+			}
+			if msg.Content != "" {
+				fmt.Printf("\n%s", msg.Content)
+			}
+			fmt.Print("\n\n> ")
 		}
 	}
 }

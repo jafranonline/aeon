@@ -3,12 +3,19 @@ package channels
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +33,7 @@ type WhatsAppChannel struct {
 	phoneNumberID string
 	accessToken   string
 	verifyToken   string
+	appSecret     string
 	listenAddr    string
 	logger        *slog.Logger
 	msgBus        *bus.MessageBus
@@ -35,7 +43,7 @@ type WhatsAppChannel struct {
 	client        *http.Client
 }
 
-func NewWhatsApp(phoneNumberID, accessToken, verifyToken, listenAddr string, logger *slog.Logger) *WhatsAppChannel {
+func NewWhatsApp(phoneNumberID, accessToken, verifyToken, appSecret, listenAddr string, logger *slog.Logger) *WhatsAppChannel {
 	if listenAddr == "" {
 		listenAddr = ":8443"
 	}
@@ -43,6 +51,7 @@ func NewWhatsApp(phoneNumberID, accessToken, verifyToken, listenAddr string, log
 		phoneNumberID: phoneNumberID,
 		accessToken:   accessToken,
 		verifyToken:   verifyToken,
+		appSecret:     appSecret,
 		listenAddr:    listenAddr,
 		logger:        logger,
 		client:        &http.Client{Timeout: 30 * time.Second},
@@ -103,6 +112,10 @@ func (wa *WhatsAppChannel) Start(ctx context.Context, msgBus *bus.MessageBus) er
 		}
 	}()
 
+	if wa.appSecret == "" {
+		wa.logger.Warn("whatsapp app_secret not set — inbound webhook signatures are NOT verified; anyone who reaches this endpoint can inject messages")
+	}
+
 	wa.logger.Info("whatsapp channel started", "addr", wa.listenAddr)
 	return nil
 }
@@ -145,11 +158,40 @@ func (wa *WhatsAppChannel) handleVerification(rw http.ResponseWriter, r *http.Re
 	}
 }
 
+// verifySignature validates Meta's X-Hub-Signature-256 header (an HMAC-SHA256 of
+// the raw request body keyed by the app secret) using a constant-time compare.
+// If no app secret is configured, verification is skipped (fail-open) — a startup
+// warning is emitted so operators know the endpoint is unauthenticated.
+func (wa *WhatsAppChannel) verifySignature(header string, body []byte) bool {
+	if wa.appSecret == "" {
+		return true
+	}
+	const prefix = "sha256="
+	if !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	want, err := hex.DecodeString(strings.TrimPrefix(header, prefix))
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(wa.appSecret))
+	mac.Write(body)
+	return hmac.Equal(want, mac.Sum(nil))
+}
+
 // handleInbound processes incoming WhatsApp messages from Meta's webhook.
 func (wa *WhatsAppChannel) handleInbound(rw http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		http.Error(rw, "bad request", http.StatusBadRequest)
+		return
+	}
+
+	// Verify Meta's HMAC signature over the raw body. Without this, anyone who
+	// learns the public webhook URL can POST forged messages that drive the agent.
+	if !wa.verifySignature(r.Header.Get("X-Hub-Signature-256"), body) {
+		wa.logger.Warn("whatsapp inbound rejected: invalid signature")
+		http.Error(rw, "forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -197,7 +239,19 @@ func (wa *WhatsAppChannel) processInboundMessage(msg waMessage) {
 }
 
 func (wa *WhatsAppChannel) sendMessage(msg bus.OutboundMessage) {
-	if msg.ChatID == "" || msg.Content == "" {
+	if msg.ChatID == "" || (msg.Content == "" && len(msg.Attachments) == 0) {
+		return
+	}
+
+	// Send attachments
+	for _, att := range msg.Attachments {
+		if err := wa.sendMedia(msg.ChatID, att); err != nil {
+			wa.logger.Error("whatsapp media send failed", "error", err, "to", msg.ChatID, "file", att.FilePath)
+		}
+	}
+
+	// Send text content
+	if msg.Content == "" {
 		return
 	}
 
@@ -233,6 +287,118 @@ func (wa *WhatsAppChannel) sendMessage(msg bus.OutboundMessage) {
 		if resp.StatusCode >= 400 {
 			wa.logger.Error("whatsapp API error", "status", resp.StatusCode, "to", msg.ChatID)
 		}
+	}
+}
+
+// uploadMedia uploads a file to Meta's media endpoint and returns the media ID.
+func (wa *WhatsAppChannel) uploadMedia(filePath, mimeType string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", fmt.Errorf("opening file: %w", err)
+	}
+	defer f.Close()
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+
+	w.WriteField("messaging_product", "whatsapp")
+	w.WriteField("type", mimeType)
+
+	part, err := w.CreateFormFile("file", filepath.Base(filePath))
+	if err != nil {
+		return "", fmt.Errorf("creating form file: %w", err)
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return "", fmt.Errorf("copying file data: %w", err)
+	}
+	w.Close()
+
+	url := fmt.Sprintf("%s/%s/media", whatsappAPIBase, wa.phoneNumberID)
+	req, err := http.NewRequest("POST", url, &buf)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+wa.accessToken)
+
+	resp, err := wa.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return "", fmt.Errorf("upload failed (%d): %s", resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return "", fmt.Errorf("parsing upload response: %w", err)
+	}
+	return result.ID, nil
+}
+
+// sendMedia uploads a file then sends it as a media message.
+func (wa *WhatsAppChannel) sendMedia(chatID string, att bus.Attachment) error {
+	mediaID, err := wa.uploadMedia(att.FilePath, att.MIMEType)
+	if err != nil {
+		return fmt.Errorf("uploading media: %w", err)
+	}
+
+	mediaType := resolveWAMediaType(att.MIMEType)
+
+	mediaObj := map[string]string{"id": mediaID}
+	if att.Caption != "" {
+		mediaObj["caption"] = att.Caption
+	}
+	if mediaType == "document" {
+		mediaObj["filename"] = filepath.Base(att.FilePath)
+	}
+
+	payload := map[string]interface{}{
+		"messaging_product": "whatsapp",
+		"to":                chatID,
+		"type":              mediaType,
+		mediaType:           mediaObj,
+	}
+
+	data, _ := json.Marshal(payload)
+	url := fmt.Sprintf("%s/%s/messages", whatsappAPIBase, wa.phoneNumberID)
+
+	req, err := http.NewRequest("POST", url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+wa.accessToken)
+
+	resp, err := wa.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("send media failed (%d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+// resolveWAMediaType maps a MIME type to a WhatsApp media type.
+func resolveWAMediaType(mimeType string) string {
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		return "image"
+	case strings.HasPrefix(mimeType, "video/"):
+		return "video"
+	case strings.HasPrefix(mimeType, "audio/"):
+		return "audio"
+	default:
+		return "document"
 	}
 }
 

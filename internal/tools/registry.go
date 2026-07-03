@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ImJafran/aeon/internal/bus"
 	"github.com/ImJafran/aeon/internal/providers"
 )
 
@@ -26,8 +27,9 @@ type ToolResult struct {
 	ForLLM        string
 	ForUser       string
 	Silent        bool
-	NeedsApproval bool   // If true, the tool execution needs human approval before proceeding
-	ApprovalInfo  string // Description of what needs approval
+	NeedsApproval bool             // If true, the tool execution needs human approval before proceeding
+	ApprovalInfo  string           // Description of what needs approval
+	Attachments   []bus.Attachment // Files to send to the user
 }
 
 type Registry struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -70,6 +71,19 @@ func BuildDeps(cfg *config.Config, logger *slog.Logger) (*Deps, error) {
 	dnaTools.FileWrite.SetSecurity(d.SecAdapter)
 	dnaTools.FileEdit.SetSecurity(d.SecAdapter)
 
+	// Optional macOS kernel sandbox for shell_exec (defense-in-depth beyond the
+	// string-pattern policy). Auto-generates a default profile if none exists.
+	if cfg.Security.Sandbox {
+		if !security.SandboxAvailable() {
+			logger.Warn("security.sandbox enabled but sandbox-exec is unavailable (non-macOS?); shell sandboxing disabled")
+		} else if profile, err := ensureSandboxProfile(cfg, home); err != nil {
+			logger.Error("failed to prepare sandbox profile; shell sandboxing disabled", "error", err)
+		} else {
+			dnaTools.ShellExec.SetSandboxProfile(profile)
+			logger.Info("shell sandbox enabled", "profile", profile)
+		}
+	}
+
 	// Register memory tools
 	d.Registry.Register(tools.NewMemoryStore(memStore))
 	d.Registry.Register(tools.NewMemoryRecall(memStore))
@@ -125,6 +139,7 @@ func BuildDeps(cfg *config.Config, logger *slog.Logger) (*Deps, error) {
 	// Initialize agent loop
 	d.Loop = agent.NewAgentLoop(d.Bus, d.Provider, d.Registry, logger)
 	d.Loop.SetScrubber(d.SecAdapter)
+	d.Loop.SetPathChecker(d.SecAdapter)
 	d.Loop.SetSubagentManager(d.SubMgr)
 	d.Loop.SetMemoryStore(memStore)
 	d.Loop.SetSkillLoader(d.SkillLoader)
@@ -133,6 +148,27 @@ func BuildDeps(cfg *config.Config, logger *slog.Logger) (*Deps, error) {
 	d.Loop.SetMaxIterations(cfg.Agent.MaxIterations)
 
 	return d, nil
+}
+
+// ensureSandboxProfile resolves the sandbox profile path, generating a default
+// profile file if none exists yet, and returns the path to use.
+func ensureSandboxProfile(cfg *config.Config, aeonHome string) (string, error) {
+	path := cfg.Security.SandboxProfile
+	if path == "" {
+		path = filepath.Join(aeonHome, "sandbox.sb")
+	}
+	if _, err := os.Stat(path); err == nil {
+		return path, nil // user-provided or previously generated
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolving home dir: %w", err)
+	}
+	profile := security.DefaultSandboxProfile(userHome, aeonHome)
+	if err := os.WriteFile(path, []byte(profile), 0o644); err != nil {
+		return "", fmt.Errorf("writing sandbox profile: %w", err)
+	}
+	return path, nil
 }
 
 // SetupSchedulerTrigger configures the scheduler's trigger callback.

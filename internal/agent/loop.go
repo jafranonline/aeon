@@ -23,6 +23,12 @@ type CredentialScrubber interface {
 	ScrubCredentials(text string) string
 }
 
+// PathChecker validates that a file path is within allowed boundaries.
+// Used to guard outbound attachments against exfiltrating arbitrary host files.
+type PathChecker interface {
+	CheckPath(path string) (int, string) // 0=allowed, non-zero=denied
+}
+
 // defaults for configurable limits.
 const (
 	defaultMaxHistoryMessages = 20
@@ -36,6 +42,7 @@ type AgentLoop struct {
 	memStore     *memory.Store
 	skillLoader  *skills.Loader
 	scrubber     CredentialScrubber
+	pathChecker  PathChecker
 	subMgr       *SubagentManager
 	costTracker  *CostTracker
 	approvalGate *ApprovalGate
@@ -75,6 +82,29 @@ func (a *AgentLoop) SetMaxIterations(n int) {
 
 func (a *AgentLoop) SetScrubber(s CredentialScrubber) {
 	a.scrubber = s
+}
+
+// SetPathChecker sets the validator used to guard outbound attachment file paths.
+func (a *AgentLoop) SetPathChecker(c PathChecker) {
+	a.pathChecker = c
+}
+
+// filterAttachments drops any attachment whose file path is outside the allowed
+// boundaries, preventing a prompt-injected agent from exfiltrating host files
+// (config secrets, SSH keys, /etc/passwd) through a channel's file upload.
+func (a *AgentLoop) filterAttachments(atts []bus.Attachment) []bus.Attachment {
+	if a.pathChecker == nil || len(atts) == 0 {
+		return atts
+	}
+	allowed := atts[:0:0]
+	for _, att := range atts {
+		if decision, reason := a.pathChecker.CheckPath(att.FilePath); decision != 0 {
+			a.logger.Warn("blocked outbound attachment outside allowed paths", "file", att.FilePath, "reason", reason)
+			continue
+		}
+		allowed = append(allowed, att)
+	}
+	return allowed
 }
 
 func (a *AgentLoop) SetSubagentManager(m *SubagentManager) {
@@ -323,15 +353,17 @@ func (a *AgentLoop) runAgentLoop(ctx context.Context, msg bus.InboundMessage) {
 				a.history = append(a.history, toolMsg)
 
 				// Send user-visible output if any (scrub credentials first)
-				if result.ForUser != "" && !result.Silent {
+				attachments := a.filterAttachments(result.Attachments)
+				if (result.ForUser != "" || len(attachments) > 0) && !result.Silent {
 					forUser := result.ForUser
-					if a.scrubber != nil {
+					if a.scrubber != nil && forUser != "" {
 						forUser = a.scrubber.ScrubCredentials(forUser)
 					}
 					a.bus.Send(bus.OutboundMessage{
-						Channel: msg.Channel,
-						ChatID:  msg.ChatID,
-						Content: forUser,
+						Channel:     msg.Channel,
+						ChatID:      msg.ChatID,
+						Content:     forUser,
+						Attachments: attachments,
 					})
 				}
 			}

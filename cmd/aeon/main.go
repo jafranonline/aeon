@@ -515,7 +515,7 @@ func startOptionalChannelsWithNames(cfg *config.Config, ctx context.Context, msg
 	}
 
 	if c := cfg.Channels.WhatsApp; c != nil && c.Enabled && c.PhoneNumberID != "" && c.AccessToken != "" {
-		ch := channels.NewWhatsApp(c.PhoneNumberID, c.AccessToken, c.VerifyToken, c.ListenAddr, logger)
+		ch := channels.NewWhatsApp(c.PhoneNumberID, c.AccessToken, c.VerifyToken, c.AppSecret, c.ListenAddr, logger)
 		if err := ch.Start(ctx, msgBus); err != nil {
 			logger.Error("failed to start whatsapp channel", "error", err)
 		} else {

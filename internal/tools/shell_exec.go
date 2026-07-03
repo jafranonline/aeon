@@ -35,8 +35,9 @@ func isApproved(ctx context.Context) bool {
 }
 
 type ShellExecTool struct {
-	timeout  time.Duration
-	security SecurityChecker
+	timeout        time.Duration
+	security       SecurityChecker
+	sandboxProfile string // if set, commands run under `sandbox-exec -f <profile>`
 }
 
 func NewShellExec() *ShellExecTool {
@@ -45,6 +46,12 @@ func NewShellExec() *ShellExecTool {
 
 func (t *ShellExecTool) SetSecurity(s SecurityChecker) {
 	t.security = s
+}
+
+// SetSandboxProfile enables kernel-level confinement: shell commands run wrapped
+// in `sandbox-exec -f <profile>`. Empty string disables it.
+func (t *ShellExecTool) SetSandboxProfile(profilePath string) {
+	t.sandboxProfile = profilePath
 }
 
 func (t *ShellExecTool) Name() string        { return "shell_exec" }
@@ -110,7 +117,14 @@ func (t *ShellExecTool) Execute(ctx context.Context, params json.RawMessage) (To
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "sh", "-c", p.Command)
+	// Wrap in the macOS kernel sandbox when configured — a hard backstop that
+	// the string-pattern policy above cannot provide (obfuscated commands, etc.).
+	var cmd *exec.Cmd
+	if t.sandboxProfile != "" {
+		cmd = exec.CommandContext(ctx, "sandbox-exec", "-f", t.sandboxProfile, "sh", "-c", p.Command)
+	} else {
+		cmd = exec.CommandContext(ctx, "sh", "-c", p.Command)
+	}
 
 	// Set process group so we can kill the entire tree
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

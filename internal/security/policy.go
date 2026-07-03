@@ -41,25 +41,77 @@ func NewPolicy(denyPatterns []string, allowedPaths []string) *Policy {
 		allowedPaths: allowedPaths,
 	}
 
-	// DENY — only truly catastrophic / self-destructive commands
+	// DENY — irreversible catastrophe. Blocked outright, even after approval.
 	defaultDeny := []string{
-		`rm\s+-rf\s+/\s*$`,                          // rm -rf / (root filesystem wipe)
-		`rm\s+-rf\s+/\*`,                             // rm -rf /*
-		`mkfs\.\w+\s+/dev/[sv]d`,                     // format disk
-		`dd\s+if=.*of=/dev/[sv]d`,                    // overwrite disk
-		`:\(\)\s*\{\s*:\|:&\s*\}\s*;`,                // fork bomb
-		`>\s*/dev/[sv]d`,                              // redirect to disk device
-		// Self-termination — agent must not kill itself
+		// Filesystem wipes
+		`rm\s+-[a-z]*r[a-z]*\s+/\s*$`,          // rm -rf /
+		`rm\s+-[a-z]*r[a-z]*\s+/\s`,            // rm -rf / <more>
+		`rm\s+-[a-z]*r[a-z]*\s+/\*`,            // rm -rf /*
+		`rm\s+-[a-z]*r[a-z]*\s+~\s*/?\s*$`,     // rm -rf ~ or ~/
+		`rm\s+-[a-z]*r[a-z]*\s+\$HOME\b`,       // rm -rf $HOME
+		`rm\s+-[a-z]*r[a-z]*\s+/(Users|home|etc|var|usr|bin|sbin|lib|opt|System|Library|Applications|boot)(/\s|/?\s*$)`,
+		`find\s+/\s.*-delete`,                  // find / ... -delete
+		// Disk / block devices
+		`mkfs\.\w+\s+/dev/`,                    // format a disk
+		`dd\s+if=.*of=/dev/`,                   // overwrite a disk
+		`>\s*/dev/[sv]d`,                       // redirect into a disk device
+		`diskutil\s+(erase|reformat|partitionDisk)`,
+		// Machine power state
+		`(?:^|[;&|]\s*)(shutdown|reboot|halt|poweroff)\b`,
+		// Recursive permission/ownership change from filesystem root
+		`chmod\s+-R\s+\S+\s+/\s*$`,
+		`chown\s+-R\s+\S+\s+/\s*$`,
+		// Fork bomb
+		`:\(\)\s*\{\s*:\|:&\s*\}\s*;`,
+		// Self-termination — the agent must not kill itself
 		`systemctl\s+(stop|kill|disable)\s+aeon`,
 		`service\s+aeon\s+stop`,
 		`pkill.*aeon`,
 		`killall.*aeon`,
+		`launchctl\s+(unload|remove|bootout).*aeon`,
 	}
 
-	// APPROVE — things that benefit from user awareness (not blocking)
+	// APPROVE — dangerous but sometimes legitimate. Requires the user to tap
+	// Approve/Deny (times out → denied). Recoverable actions live here, not DENY.
 	defaultApprove := []string{
-		`curl\s.*\|\s*(sh|bash)`,  // pipe-to-shell
-		`wget\s.*\|\s*(sh|bash)`,  // pipe-to-shell
+		// Privilege escalation
+		`(?:^|[;&|]\s*)sudo\s`,
+		`(?:^|[;&|]\s*)doas\s`,
+		`(?:^|[;&|]\s*)su\s`,
+		// Pipe-to-shell
+		`(?:curl|wget)\s.*\|\s*(sh|bash|zsh)\b`,
+		// Recursive or forced deletion (non-catastrophic paths)
+		`\brm\s+-[a-z]*r`,
+		`\brm\s+-[a-z]*f`,
+		`\bfind\s.*-delete\b`,
+		// Process termination
+		`\b(kill|pkill|killall)\s`,
+		// Service / scheduler modification
+		`\b(systemctl|launchctl|service)\s`,
+		`\bcrontab\s`,
+		// Package install / removal / publish
+		`\b(brew|apt|apt-get|dnf|yum|pacman)\s+(install|remove|uninstall|purge)\b`,
+		`\bnpm\s+(install|publish|uninstall)\b`,
+		`\bpip3?\s+install\b`,
+		// Credential / sensitive file access
+		`(~|\$HOME|/Users/[^/\s]+)/\.(ssh|aws|gnupg|kube)\b`,
+		`\bsecurity\s+(dump-keychain|find-generic-password|find-internet-password)\b`,
+		// Shell profile modification
+		`>>?\s*(~|\$HOME)?/?\.(zshrc|bashrc|bash_profile|profile|zprofile)\b`,
+		// Destructive or publishing git operations
+		`\bgit\s+push\b`,
+		`\bgit\s+reset\s+--hard\b`,
+		`\bgit\s+clean\s+-[a-z]*f`,
+		// Remote copy / exfiltration
+		`\b(scp|rsync)\s.*\S+:`,
+		`(?:^|[;&|]\s*)nc\s`,
+		// Permission / ownership changes
+		`\bchmod\s`,
+		`\bchown\s`,
+		// Raw disk writer (non-/dev already denied)
+		`\bdd\s`,
+		// Writing into system directories
+		`>\s*/(etc|usr|System|Library|bin|sbin)/`,
 	}
 
 	for _, pat := range append(defaultDeny, denyPatterns...) {
